@@ -1,0 +1,16 @@
+# Axxplore 运行依赖（Python 3.12）
+# 核心界面与文件管理
+PyQt6>=6.6
+
+# 以下依赖供后续插件使用（第一阶段插件为占位实现，可按需安装）
+paramiko>=3.4
+requests>=2.31
+flask>=3.0
+pefile>=2023.2.7
+fonttools>=4.50
+androguard>=4.1.2
+lxml>=5.1
+PyYAML>=6.0
+
+# 打包
+pyinstaller>=6.3

@@ -1,0 +1,17 @@
+{
+  "name": "Axxplore Dark",
+  "description": "Axxplore 原创深蓝灰主题配色。ui/styles.py 中的 QSS 使用同一套色值。",
+  "colors": {
+    "background": "#171A20",
+    "panel": "#1F242C",
+    "panel_alt": "#262C36",
+    "border": "#343C48",
+    "text": "#E8EDF5",
+    "text_muted": "#9AA7B8",
+    "accent": "#4DA3FF",
+    "success": "#35D0A0",
+    "warning": "#FFB454",
+    "error": "#FF6B6B",
+    "selection": "#23405F"
+  }
+}
