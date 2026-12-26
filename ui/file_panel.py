@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QMenu,
     QPushButton,
+    QStackedWidget,
     QStyle,
     QToolButton,
     QTreeView,
@@ -27,6 +28,7 @@ from core.config_manager import SORT_FIELDS, SORT_LABELS
 from core.file_operations import FileEntry, list_directory, search_files
 from core.path_utils import format_time, human_size, is_subpath, normalize_path, natural_sort_key
 from ui import icons
+from ui.drives_view import DrivesView
 
 COLUMN_FIELDS = ("name", "size", "type", "modified")
 HEADERS = ("名称", "大小", "类型", "修改时间")
@@ -345,6 +347,10 @@ class FilePanel(QWidget):
         self._clipboard_provider: Callable[[], tuple[str, list[str]]] | None = None
         self._last_error = ""
         self._pending_select: Path | None = None
+        # 视图模式："files" 普通文件列表，"drives" 此电脑（磁盘总览）
+        self._mode = "files"
+        self._path_placeholder = "输入文件夹路径后按回车跳转，例如 C:\\Users"
+        self._drives_placeholder = "此电脑 — 点击下方磁盘进入，也可直接输入路径"
 
         self._build_ui()
         self._connect_signals()
@@ -369,7 +375,7 @@ class FilePanel(QWidget):
 
         self.path_edit = QLineEdit()
         self.path_edit.setObjectName("pathEdit")
-        self.path_edit.setPlaceholderText("输入文件夹路径后按回车跳转，例如 C:\\Users")
+        self.path_edit.setPlaceholderText(self._path_placeholder)
         self.path_edit.setClearButtonEnabled(False)
         self.path_edit.setMinimumHeight(32)
         top.addWidget(self.path_edit, 1)
@@ -388,12 +394,20 @@ class FilePanel(QWidget):
         # 第二行：导航按钮 + 排序
         nav = QHBoxLayout()
         nav.setSpacing(4)
+        self.drives_button = self._nav_button("drives", "此电脑（列出所有磁盘分区）")
         self.back_button = self._nav_button("back", "后退 (Alt+←)")
         self.forward_button = self._nav_button("forward", "前进 (Alt+→)")
         self.up_button = self._nav_button("up", "上级目录 (Backspace)")
         self.refresh_button = self._nav_button("refresh", "刷新 (F5)")
         self.home_button = self._nav_button("home", "主文件夹")
-        for button in (self.back_button, self.forward_button, self.up_button, self.refresh_button, self.home_button):
+        for button in (
+            self.drives_button,
+            self.back_button,
+            self.forward_button,
+            self.up_button,
+            self.refresh_button,
+            self.home_button,
+        ):
             nav.addWidget(button)
         nav.addStretch(1)
 
@@ -430,12 +444,17 @@ class FilePanel(QWidget):
         self.banner.setVisible(False)
         root.addWidget(self.banner)
 
-        # 文件列表
+        # 文件列表 / 此电脑 两种视图共用同一块区域
         self.model = FileTableModel(self)
         self.view = FileTreeView(self)
         self.view.setModel(self.model)
         self.view.configure_header()
-        root.addWidget(self.view, 1)
+        self.drives_view = DrivesView(self)
+        self.stack = QStackedWidget(self)
+        self.stack.addWidget(self.view)
+        self.stack.addWidget(self.drives_view)
+        self.stack.setCurrentWidget(self.view)
+        root.addWidget(self.stack, 1)
 
         self.setMinimumWidth(420)
 
@@ -461,6 +480,8 @@ class FilePanel(QWidget):
         self.up_button.clicked.connect(self.go_up)
         self.refresh_button.clicked.connect(self.refresh)
         self.home_button.clicked.connect(self.go_home)
+        self.drives_button.clicked.connect(self.show_drives)
+        self.drives_view.driveActivated.connect(self._open_drive)
         self.sort_combo.currentIndexChanged.connect(self._on_sort_combo_changed)
         self.order_button.clicked.connect(self._toggle_order)
         self.banner_clear_button.clicked.connect(self.clear_search)
@@ -502,6 +523,41 @@ class FilePanel(QWidget):
         self._clipboard_provider = provider
 
     # ------------------------------------------------------------------
+    # 视图模式：文件列表 / 此电脑
+    # ------------------------------------------------------------------
+    def is_drives_mode(self) -> bool:
+        return self._mode == "drives"
+
+    def show_drives(self, emit_signal: bool = True) -> None:
+        """切换到「此电脑」：列出所有磁盘分区，未选择磁盘时不显示文件列表。"""
+        if self._search_active:
+            self._leave_search_state()
+        self._mode = "drives"
+        self.stack.setCurrentWidget(self.drives_view)
+        self.path_edit.clear()
+        self.path_edit.setPlaceholderText(self._drives_placeholder)
+        self.path_edit.setToolTip("此电脑：点击磁盘进入，或直接输入路径后回车")
+        self.sort_combo.setEnabled(False)
+        self.order_button.setEnabled(False)
+        self.drives_view.refresh()
+        self._update_nav_buttons()
+        if emit_signal:
+            self.contentsChanged.emit()
+            self.selectionChanged.emit()
+
+    def _enter_files_mode(self) -> None:
+        if self._mode == "files":
+            return
+        self._mode = "files"
+        self.stack.setCurrentWidget(self.view)
+        self.path_edit.setPlaceholderText(self._path_placeholder)
+        self.sort_combo.setEnabled(True)
+        self.order_button.setEnabled(True)
+
+    def _open_drive(self, path: str) -> None:
+        self.set_path(path)
+
+    # ------------------------------------------------------------------
     # 路径与导航
     # ------------------------------------------------------------------
     def current_path(self) -> Path:
@@ -530,6 +586,7 @@ class FilePanel(QWidget):
             return False
 
         self._leave_search_state()
+        self._enter_files_mode()
         if add_history:
             if self._history and self._history[self._history_index] == target:
                 pass
@@ -551,6 +608,9 @@ class FilePanel(QWidget):
         return True
 
     def _restore_path_text(self) -> None:
+        if self._mode == "drives":
+            self.path_edit.clear()
+            return
         self.path_edit.setText(str(self._current_path))
 
     def _navigate_from_text(self) -> None:
@@ -584,6 +644,7 @@ class FilePanel(QWidget):
             self._update_nav_buttons()
             return
         self._leave_search_state()
+        self._enter_files_mode()
         self._current_path = target
         self.path_edit.setText(str(target))
         self.path_edit.setCursorPosition(0)
@@ -602,6 +663,9 @@ class FilePanel(QWidget):
     def handle_back(self) -> None:
         if self._search_active:
             self.clear_search()
+        elif self._mode == "drives":
+            if self.back_button.isEnabled():
+                self.go_back()
         else:
             self.go_up()
 
@@ -610,20 +674,33 @@ class FilePanel(QWidget):
             self.clear_search()
 
     def _update_nav_buttons(self) -> None:
-        self.back_button.setEnabled(self._history_index > 0)
-        self.forward_button.setEnabled(self._history_index < len(self._history) - 1)
+        has_back = self._history_index > 0
+        has_forward = self._history_index < len(self._history) - 1
+        self.back_button.setEnabled(has_back)
+        self.forward_button.setEnabled(has_forward)
+        if self._mode == "drives":
+            self.up_button.setEnabled(False)
+            return
         self.up_button.setEnabled(self._current_path.parent != self._current_path)
 
     # ------------------------------------------------------------------
     # 目录加载（后台线程）
     # ------------------------------------------------------------------
     def refresh(self) -> None:
+        if self._mode == "drives":
+            self.drives_view.refresh()
+            self._update_nav_buttons()
+            self.contentsChanged.emit()
+            self.selectionChanged.emit()
+            return
         if self._search_active:
             self._run_search(self._search_root or self._current_path, self._search_keyword)
         else:
             self._load_directory()
 
     def _load_directory(self) -> None:
+        if self._mode == "drives":
+            return
         path = self._current_path
         show_hidden = self._show_hidden
         self._load_token += 1
@@ -665,6 +742,9 @@ class FilePanel(QWidget):
         if not keyword:
             if self._search_active:
                 self.clear_search()
+            return
+        if self._mode == "drives":
+            self.errorOccurred.emit("此电脑视图不支持搜索，请先进入一个磁盘。")
             return
         self._run_search(self._current_path, keyword)
 
@@ -806,6 +886,8 @@ class FilePanel(QWidget):
     # 选择与打开
     # ------------------------------------------------------------------
     def selected_entries(self) -> list[FileEntry]:
+        if self._mode == "drives":
+            return []
         selection = self.view.selectionModel()
         if selection is None:
             return []
@@ -862,6 +944,8 @@ class FilePanel(QWidget):
     # ------------------------------------------------------------------
     def drop_target(self, index: QModelIndex) -> Path | None:
         """根据拖放位置计算目标目录：文件夹取自身，文件取其所在目录，空白处取当前目录。"""
+        if self._mode == "drives":
+            return None
         if self._search_active:
             return self._current_path if self._current_path.is_dir() else None
         if index is not None and index.isValid():
@@ -986,6 +1070,11 @@ class FilePanel(QWidget):
             self.view.setStyleSheet("")
 
     def contents_summary(self) -> str:
+        if self._mode == "drives":
+            count = self.drives_view.drive_count()
+            if count:
+                return f"{self.side_label} · 此电脑（{count} 个磁盘）"
+            return f"{self.side_label} · 此电脑（没有可用磁盘）"
         entries = self.model.entries()
         n_dirs = sum(1 for e in entries if e.is_dir)
         n_files = len(entries) - n_dirs

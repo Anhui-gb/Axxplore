@@ -15,17 +15,21 @@ from PyQt6.QtGui import QAction, QDesktopServices, QGuiApplication, QIcon, QKeyS
 from PyQt6.QtWidgets import (
     QApplication,
     QDockWidget,
+    QFrame,
+    QHBoxLayout,
     QInputDialog,
+    QLabel,
     QLineEdit,
     QMainWindow,
     QMenu,
     QMessageBox,
     QSplitter,
+    QSizePolicy,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
-from core import __version__
 from core.config_manager import ConfigManager
 from core.file_operations import (
     FileEntry,
@@ -39,9 +43,11 @@ from core.file_operations import (
     rename_path,
 )
 from core.path_utils import default_start_path, human_size
+from core.runtime_info import is_running_as_admin
 from core.plugin_manager import STATE_DISABLED, STATE_ERROR, STATE_INCOMPLETE, PluginManager
 from core.task_manager import STATUS_CANCELLED, STATUS_FAILED, TaskManager
-from ui import icons
+from ui import icons, styles
+from ui.about_dialog import AboutDialog
 from ui.file_panel import FilePanel
 from ui.plugin_dialog import PluginManagerDialog
 from ui.status_bar import StatusBar, TaskListDialog
@@ -102,6 +108,7 @@ class MainWindow(QMainWindow):
         self._sidebar_toggle_actions: list[QAction] = []
         self._sidebar_separator: QAction | None = None
         self._shown_once = False
+        self._is_admin = is_running_as_admin()
 
         self.setWindowTitle(f"{APP_TITLE} — {APP_TAGLINE}")
         self.setWindowIcon(icons.app_icon())
@@ -125,6 +132,9 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(central)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
+
+        self.admin_banner = self._build_admin_banner(central)
+        layout.addWidget(self.admin_banner)
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal, central)
         self.splitter.setObjectName("mainSplitter")
@@ -151,6 +161,46 @@ class MainWindow(QMainWindow):
 
         for index, panel in enumerate(self.panels):
             self._connect_panel(panel, index)
+
+    def _build_admin_banner(self, parent: QWidget) -> QWidget:
+        """管理员权限提示条：只在本次以管理员启动时出现，可手动关闭。"""
+        banner = QFrame(parent)
+        banner.setObjectName("adminBanner")
+        banner.setFixedHeight(34)
+        banner.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        banner.setStyleSheet(
+            "QFrame#adminBanner {"
+            " background-color: rgba(77, 163, 255, 0.14);"
+            f" border-bottom: 1px solid {styles.BORDER};"
+            "}"
+        )
+        row = QHBoxLayout(banner)
+        row.setContentsMargins(12, 6, 8, 6)
+        row.setSpacing(8)
+
+        icon = QLabel(banner)
+        icon.setPixmap(icons.get_icon("info").pixmap(16, 16))
+        icon.setFixedSize(18, 18)
+        row.addWidget(icon)
+
+        text = QLabel("已使用管理员权限运行 Axxplore，现在可以访问更多系统位置", banner)
+        text.setStyleSheet(f"color: {styles.TEXT}; font-size: 9pt;")
+        text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        row.addWidget(text, 1)
+
+        close = QToolButton(banner)
+        close.setText("✕")
+        close.setToolTip("关闭提示")
+        close.setCursor(Qt.CursorShape.PointingHandCursor)
+        close.setAutoRaise(True)
+        close.setFixedSize(24, 22)
+        close.clicked.connect(banner.hide)
+        row.addWidget(close)
+
+        banner.setVisible(self._is_admin)
+        if self._is_admin:
+            self.logger.info("检测到管理员权限启动，已显示权限提示条")
+        return banner
 
     def _connect_panel(self, panel: FilePanel, index: int) -> None:
         panel.activated.connect(lambda i=index: self.set_active_panel(i))
@@ -252,6 +302,7 @@ class MainWindow(QMainWindow):
         self._menu_action(self.menu_view, "后退", self._cmd_back, "back", "Alt+←")
         self._menu_action(self.menu_view, "前进", self._cmd_forward, "forward", "Alt+→")
         self._menu_action(self.menu_view, "上级目录", self._cmd_up, "up", "Alt+↑")
+        self._menu_action(self.menu_view, "此电脑（磁盘列表）", self._cmd_drives, "drives", "Alt+Home")
         self._menu_action(self.menu_view, "刷新", self._cmd_refresh, "refresh", "F5")
         self.menu_view.addSeparator()
         self.menu_act_hidden = self._menu_action(self.menu_view, "显示隐藏文件", self._cmd_toggle_hidden, "eye", "Ctrl+H", checkable=True)
@@ -301,6 +352,7 @@ class MainWindow(QMainWindow):
             ("Alt+Left", self._cmd_back),
             ("Alt+Right", self._cmd_forward),
             ("Alt+Up", self._cmd_up),
+            ("Alt+Home", self._cmd_drives),
             ("Tab", self._cmd_switch_panel),
             ("Ctrl+Q", self.close),
         ]
@@ -337,10 +389,17 @@ class MainWindow(QMainWindow):
         for index, panel in enumerate(self.panels):
             state = self.config.panel_state(index)
             panel.apply_sort(state.get("sort_by", "name"), bool(state.get("sort_desc", False)), notify=False)
+            if index == 0:
+                # 左侧面板始终从「此电脑」开始，不恢复上次浏览的目录
+                panel.show_drives(emit_signal=False)
+                continue
             path = state.get("path") or str(default_start_path())
             if not Path(path).is_dir():
                 path = default_start_path()
             panel.set_path(path, add_history=True, emit_signal=False)
+
+        if self._is_admin:
+            self.notify("已使用管理员权限运行 Axxplore，现在可以访问更多系统位置", "info")
 
         self._active_index = int(self.config.get("active_panel", 0) or 0)
         if self._active_index not in (0, 1):
@@ -504,6 +563,10 @@ class MainWindow(QMainWindow):
     def _cmd_up(self, *_args) -> None:
         self.get_active_panel().go_up()
 
+    def _cmd_drives(self, *_args) -> None:
+        self.get_active_panel().show_drives()
+        self._flash("已切换到「此电脑」", "info")
+
     def _cmd_search(self, *_args) -> None:
         self.get_active_panel().focus_search()
 
@@ -559,12 +622,21 @@ class MainWindow(QMainWindow):
         self._set_clipboard("cut", paths)
         self._flash(f"已剪切 {len(paths)} 个项目，粘贴后将移动到目标文件夹（Ctrl+V）")
 
+    def _panel_directory(self, panel: FilePanel) -> Path | None:
+        """返回面板当前目录；面板停留在「此电脑」时给出提示并返回 None。"""
+        if panel.is_drives_mode():
+            self._flash("「此电脑」视图不能作为操作目标，请先进入一个磁盘", "warning")
+            return None
+        return panel.current_path()
+
     def _cmd_paste(self, *_args) -> None:
         if not self._clipboard_paths:
             self._flash("剪贴板中没有文件，请先复制或剪切", "warning")
             return
         panel = self.get_active_panel()
-        dest = panel.current_path()
+        dest = self._panel_directory(panel)
+        if dest is None:
+            return
         if not dest.is_dir():
             self._flash(f"目标文件夹不存在：{dest}", "error")
             return
@@ -636,7 +708,9 @@ class MainWindow(QMainWindow):
         if not paths:
             self._flash("请先在当前面板选择要" + ("移动" if move else "复制") + "的项目", "warning")
             return
-        dest = other_panel.current_path()
+        dest = self._panel_directory(other_panel)
+        if dest is None:
+            return
         if not dest.is_dir():
             self._flash(f"目标文件夹不存在：{dest}", "error")
             return
@@ -730,7 +804,9 @@ class MainWindow(QMainWindow):
 
     def _cmd_new_folder(self, *_args) -> None:
         panel = self.get_active_panel()
-        parent = panel.current_path()
+        parent = self._panel_directory(panel)
+        if parent is None:
+            return
         if not parent.is_dir():
             self._flash(f"当前文件夹不存在：{parent}", "error")
             return
@@ -825,6 +901,7 @@ class MainWindow(QMainWindow):
             "复制到另一面板 F6　移动到另一面板 Shift+F6　切换活动面板 Tab<br><br>"
             "<b>导航</b><br>"
             "后退 Alt+←　前进 Alt+→　上级目录 Alt+↑ 或 Backspace　刷新 F5<br>"
+            "此电脑（磁盘列表）Alt+Home<br>"
             "打开 Enter 或双击　进入文件夹 双击<br><br>"
             "<b>其它</b><br>"
             "搜索当前文件夹 Ctrl+F　显示隐藏文件 Ctrl+H　插件管理 Ctrl+Shift+P　退出 Ctrl+Q"
@@ -839,20 +916,14 @@ class MainWindow(QMainWindow):
     def _cmd_about(self, *_args) -> None:
         loaded = self.plugins.loaded_count() if self.plugins else 0
         total = self.plugins.total_count() if self.plugins else 0
-        text = (
-            f"<h3>Axxplore {__version__}</h3>"
-            f"<p>{APP_TAGLINE}。使用 Python 3.12 与 PyQt6 构建。</p>"
-            "<p>深蓝灰界面、图标与文案均为本项目原创设计，未使用任何第三方文件管理器的"
-            "名称、图标、截图、源码或资源文件。</p>"
-            f"<p>插件：已启用 {loaded} / 共 {total} 个</p>"
-            f"<p style='color:#9AA7B8'>配置文件：{self.config.path}</p>"
+        dialog = AboutDialog(
+            self,
+            tagline=APP_TAGLINE,
+            extra_rows=(
+                ("插件", f"已启用 {loaded} / 共 {total} 个"),
+            ),
         )
-        box = QMessageBox(self)
-        box.setWindowTitle("关于 Axxplore")
-        box.setIconPixmap(icons.app_icon().pixmap(64, 64))
-        box.setTextFormat(Qt.TextFormat.RichText)
-        box.setText(text)
-        box.exec()
+        dialog.exec()
 
     # ==================================================================
     # 插件宿主接口（供插件在 register(app) 中调用）

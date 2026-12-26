@@ -314,6 +314,21 @@ def _draw_hex(p: QPainter) -> None:
         p.drawEllipse(QPointF(x, y), 3.2, 3.2)
 
 
+def _draw_drives(p: QPainter) -> None:
+    """“此电脑”图标：两块叠放的磁盘 + 指示灯。"""
+    p.setBrush(QColor(styles.PANEL_ALT))
+    _stroke(p, styles.TEXT_MUTED, 3.8)
+    p.drawRoundedRect(QRectF(8, 12, 48, 17), 4, 4)
+    p.setBrush(QColor(styles.PANEL))
+    _stroke(p, styles.TEXT, 4.0)
+    p.drawRoundedRect(QRectF(8, 33, 48, 19), 4, 4)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(styles.ACCENT))
+    p.drawEllipse(QPointF(46, 42.5), 3.4, 3.4)
+    _stroke(p, styles.TEXT_MUTED, 3.0)
+    p.drawLine(QPointF(15, 42.5), QPointF(33, 42.5))
+
+
 _DRAWERS = {
     "back": _draw_back,
     "forward": _draw_forward,
@@ -339,6 +354,7 @@ _DRAWERS = {
     "info": _draw_info,
     "sort": _draw_sort,
     "hex": _draw_hex,
+    "drives": _draw_drives,
 }
 
 
